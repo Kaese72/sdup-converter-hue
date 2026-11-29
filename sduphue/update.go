@@ -33,6 +33,11 @@ func (target *SDUPHueTarget) getAllGroups() (specs []ingestmodels.IngestGroup, e
 	if err != nil {
 		return
 	}
+	hueDevices, err := target.home.GetDevices()
+	if err != nil {
+		return
+	}
+	lightsByDevice := lightIDsByDevice(hueDevices)
 	for _, room := range rooms {
 		name := "Room"
 		if room.Metadata != nil && room.Metadata.Name != nil {
@@ -48,9 +53,50 @@ func (target *SDUPHueTarget) getAllGroups() (specs []ingestmodels.IngestGroup, e
 		if groupedLightID == "" {
 			continue
 		}
-		specs = append(specs, createDeviceGroup(groupedLightID, name))
+		group := createDeviceGroup(groupedLightID, name)
+		group.DeviceBridgeIdentifiers = roomLightIDs(room, lightsByDevice)
+		specs = append(specs, group)
 	}
 	return
+}
+
+// lightIDsByDevice maps each Hue device ID to the IDs of its light services.
+// Humi devices are keyed on light IDs, while rooms list Hue devices.
+func lightIDsByDevice(hueDevices map[string]openhue.DeviceGet) map[string][]string {
+	result := map[string][]string{}
+	for deviceID, hueDevice := range hueDevices {
+		if hueDevice.Services == nil {
+			continue
+		}
+		for _, service := range *hueDevice.Services {
+			if service.Rid != nil && service.Rtype != nil && *service.Rtype == openhue.ResourceIdentifierRtypeLight {
+				result[deviceID] = append(result[deviceID], *service.Rid)
+			}
+		}
+	}
+	return result
+}
+
+// roomLightIDs resolves a room's children to the light IDs used as Humi
+// device bridge identifiers. Membership is informational only; group
+// capabilities are always triggered through the grouped_light service.
+func roomLightIDs(room openhue.RoomGet, lightsByDevice map[string][]string) []string {
+	lightIDs := []string{}
+	if room.Children == nil {
+		return lightIDs
+	}
+	for _, child := range *room.Children {
+		if child.Rid == nil || child.Rtype == nil {
+			continue
+		}
+		switch *child.Rtype {
+		case openhue.ResourceIdentifierRtypeDevice:
+			lightIDs = append(lightIDs, lightsByDevice[*child.Rid]...)
+		case openhue.ResourceIdentifierRtypeLight:
+			lightIDs = append(lightIDs, *child.Rid)
+		}
+	}
+	return lightIDs
 }
 
 const (
@@ -67,8 +113,6 @@ const (
 	AttributeDescription string = "description"
 	//AttributeUniqueID globally identifes a device across bridges. eg. MAC addresses
 	AttributeUniqueID string = "uniqueID"
-	//AttributeGroups globally identifies group names a device is part of (Groups generally do not have a unique ID, so strings is the best we have)
-	AttributeGroups string = "groups"
 )
 
 const (
